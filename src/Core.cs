@@ -20,6 +20,7 @@ namespace StaffModCore
         public bool NeedsTarget;
         public bool IsBeam;
         public bool Instant; // без анимации, сразу по нажатию
+        public bool Knockdown; // луч почти не ранит, но валит с ног
         public Power(string title, float cooldown, bool needsTarget, bool isBeam, params string[] effects)
         {
             Title = title; Cooldown = cooldown; NeedsTarget = needsTarget; IsBeam = isBeam; Effects = effects;
@@ -35,10 +36,11 @@ namespace StaffModCore
 
         static readonly Dictionary<string, Power> Powers = new Dictionary<string, Power>
         {
-            { "StaffOfUnpronouncable", new Power("Взрыв", 5f, false, false, "ShellMage10", "FX_AoE10", "Blast10") },
-            { "StaffOfInscruitable", new Power("Телепорт", 5f, true, false, "TeleportClose") { Instant = true } },
-            { "StaffOfBewilderment", new Power("Луч", 5f, false, true, "Shoot_ShellMageBeam") },
-            { "StaffOfWTF", new Power("Призыв", 30f, false, false, "SummonShellmageMinions") { Instant = true } },
+            // синий, красный, золотой, призрачный
+            { "StaffOfUnpronouncable", new Power("Сбивающий луч", 5f, false, true, "Shoot_ShellMageBeam") { Knockdown = true } },
+            { "StaffOfBewilderment", new Power("Луч", 60f, false, true, "Shoot_ShellMageBeam") },
+            { "StaffOfInscruitable", new Power("Телепорт", 120f, true, false, "TeleportClose") { Instant = true } },
+            { "StaffOfWTF", new Power("Призыв", 300f, false, false, "SummonShellmageMinions") { Instant = true } },
         };
 
         readonly Dictionary<string, ActionDef> casts = new Dictionary<string, ActionDef>();
@@ -47,6 +49,10 @@ namespace StaffModCore
         float messageUntil;
         float beamWatchUntil;
         WeaponBody beamWeapon;
+        string beamStaff;
+        readonly Cooldowns cooldowns = new Cooldowns();
+        readonly StaffGlow glow = new StaffGlow();
+        readonly BeamTint tint = new BeamTint();
         float pressedUntil;
         float nextGestureCheck;
         WeaponBody gestureWeapon;
@@ -69,6 +75,8 @@ namespace StaffModCore
             }
             if (Time.time < beamWatchUntil) HoldBeam();
             UpdateBeamGesture();
+            tint.Update();
+            UpdateGlow();
             if (Input.GetKeyDown(Key)) pressedUntil = Time.time + 0.5f;
             if (Time.time < pressedUntil) TryCast();
             if (Input.GetKeyDown(TestKey)) DropStaffs();
@@ -88,6 +96,23 @@ namespace StaffModCore
                     data.Items.Get(id).CreateItem(), (ItemDrop.ItemDropType)3, false, true, null);
             Say("Посохи под ногами");
             Debug.Log("[StaffMod] test staffs dropped");
+        }
+
+        // Кристалл посоха гаснет после применения, понемногу разгорается и вспыхивает, когда способность готова.
+        void UpdateGlow()
+        {
+            WeaponBody weapon = null;
+            Power power = null;
+            if (ThirdPersonCameraControl.HasInstance)
+            {
+                Actor actor = ThirdPersonCameraControl.Instance.CharacterActor;
+                if (actor != null && !actor.IsAlive) cooldowns.Clear(); // новый герой начинает с готовыми посохами
+                if (actor != null && actor.IsAlive)
+                    weapon = Inventory.Get(actor.gameObject, true).GetActiveEquippedFromBone("j_r_weapon", true) as WeaponBody;
+                if (weapon != null && (weapon.ItemDef == null || !Powers.TryGetValue(weapon.ItemDef.id, out power))) weapon = null;
+            }
+            glow.Hold(weapon);
+            if (weapon != null) glow.Set(cooldowns.Glow(weapon.ItemDef.id, power.Cooldown));
         }
 
         void TryCast()
@@ -114,9 +139,11 @@ namespace StaffModCore
             ActionDef cast = GetCast(actor.ActorDef.group, staff, power);
             if (cast == null) { Say(power.Title + ": персонаж не поддерживается"); return; }
 
-            if (!weapon.CooldownReady(cast))
+            float left = cooldowns.Left(staff);
+            if (left > 0f)
             {
-                Say(power.Title + ": перезарядка");
+                int sec = Mathf.CeilToInt(left);
+                Say(power.Title + ": перезарядка " + (sec / 60) + ":" + (sec % 60).ToString("00"));
                 return;
             }
             // Сначала проверка без траты выносливости.
@@ -139,9 +166,12 @@ namespace StaffModCore
 
             if (power.Instant)
             {
-                weapon.IncrementCooldown(cast);
-                if (power.NeedsTarget) TeleportTo(actor, actor.TargetActor);
+                if (power.NeedsTarget)
+                {
+                    if (!TeleportTo(actor, actor.TargetActor)) return; // не прыгнули, перезарядку не тратим
+                }
                 else GameEffectManager.ApplyEffects(cast.triggerEffects, actor, weapon, cast, null, actor.Position);
+                cooldowns.Start(staff, power.Cooldown);
                 Debug.Log("[StaffMod] instant " + staff + " by " + actor.ActorDef.id);
                 return;
             }
@@ -151,13 +181,14 @@ namespace StaffModCore
             if (power.IsBeam)
             {
                 beamWeapon = weapon;
+                beamStaff = staff;
                 beamWatchUntil = Time.time + 4f;
             }
             Debug.Log("[StaffMod] cast " + staff + " by " + actor.ActorDef.id);
         }
 
         // Те же расстояния, что у игрового TeleportClose, но без его задержки 0,25 с.
-        void TeleportTo(Actor actor, Actor target)
+        bool TeleportTo(Actor actor, Actor target)
         {
             Vector3 before = actor.Position;
             float touch = actor.Radius + target.Radius;
@@ -165,10 +196,11 @@ namespace StaffModCore
             if ((actor.Position - before).sqrMagnitude < 0.01f)
             {
                 Say("Телепорт: рядом с целью нет места");
-                return;
+                return false;
             }
             // Только эффект появления: парный ApplyTeleportSource прячет модель героя.
             actor.ApplyTeleportDestination();
+            return true;
         }
 
         // Жест выстрела из жезла подключается, пока в руке посох луча.
@@ -219,7 +251,10 @@ namespace StaffModCore
                 beamWeapon.RemoveStrikeListener(laser);
                 beamWeapon.SetStriking(false, 0); // сам посох во время выстрела не бьёт
                 beamWatchUntil = 0f;
-                Debug.Log("[StaffMod] beam started");
+                // Перезарядка идёт с выстрела: сорванный замах её не тратит.
+                cooldowns.Start(beamStaff, Powers[beamStaff].Cooldown);
+                if (Powers[beamStaff].Knockdown) tint.Apply(laser);
+                Debug.Log("[StaffMod] beam started: " + beamStaff);
                 return;
             }
         }
@@ -243,7 +278,12 @@ namespace StaffModCore
                 }
                 cast = Copy(source);
                 cast.triggerEffects = effects.ToArray();
-                cast.cooldown = power.Cooldown;
+                cast.cooldown = 0f; // перезарядку считает мод: игровая сбрасывается при смене оружия
+                if (power.Knockdown)
+                {
+                    cast.ignoreWeaponStrikeEffects = true;
+                    cast.strikeEffects = new EffectDef[] { KnockdownHit.Create(data) };
+                }
                 ActionDef wand = power.IsBeam && HasWandGesture(group)
                     ? FindAction(data, group, WandMoveSet, ActionDef.IntentType.I3) : null;
                 if (wand != null)
@@ -272,10 +312,10 @@ namespace StaffModCore
         }
 
         // id остаётся прежним: по нему другие игроки увидят обычную анимацию удара.
-        static ActionDef Copy(ActionDef s)
+        public static T Copy<T>(T s) where T : new()
         {
-            ActionDef d = new ActionDef();
-            foreach (System.Reflection.FieldInfo f in typeof(ActionDef).GetFields(
+            T d = new T();
+            foreach (System.Reflection.FieldInfo f in typeof(T).GetFields(
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
                 f.SetValue(d, f.GetValue(s));
             return d;
@@ -309,6 +349,194 @@ namespace StaffModCore
             GUI.Label(new Rect(r.x + 2, r.y + 2, r.width, r.height), message, style);
             style.normal.textColor = Color.white;
             GUI.Label(r, message, style);
+        }
+    }
+
+    // Общие для всех посохов одного вида: смена оружия перезарядку не обнуляет.
+    public class Cooldowns
+    {
+        const float FlashTime = 0.8f;
+        readonly Dictionary<string, float> readyAt = new Dictionary<string, float>();
+
+        public void Start(string staff, float seconds) { readyAt[staff] = Time.time + seconds; }
+        public void Clear() { readyAt.Clear(); }
+        public float Left(string staff)
+        {
+            float t;
+            return readyAt.TryGetValue(staff, out t) ? Mathf.Max(0f, t - Time.time) : 0f;
+        }
+
+        // 0 сразу после применения, до 0,45 к концу перезарядки, вспышка до 3 и ровная 1, когда готово.
+        public float Glow(string staff, float total)
+        {
+            float t;
+            if (!readyAt.TryGetValue(staff, out t)) return 1f;
+            float left = t - Time.time;
+            if (left > 0f) return 0.45f * (1f - left / total);
+            return 1f + 2f * Mathf.Clamp01(1f + left / FlashTime);
+        }
+    }
+
+    public class StaffGlow
+    {
+        // У золотого посоха своего свечения нет, даём ему тёплое.
+        static readonly Color Fallback = new Color(2.2f, 1.3f, 0.25f, 3f);
+        static readonly System.Reflection.FieldInfo LightIntensity = typeof(NecroLight).GetField("m_Intensity",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+
+        static readonly System.Reflection.FieldInfo FxGroup = typeof(WeaponBody).GetField("fxGroup",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+
+        readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
+        readonly List<Renderer> renderers = new List<Renderer>();
+        readonly List<Color> colors = new List<Color>();
+        readonly List<NecroLight> lights = new List<NecroLight>();
+        readonly List<float> intensities = new List<float>();
+        // У призрачного посоха кроме кристалла светятся ореол и дымка.
+        readonly List<ParticleSystem> haze = new List<ParticleSystem>();
+        bool ghost;
+        bool hazeOn;
+        WeaponBody held;
+
+        public void Hold(WeaponBody weapon)
+        {
+            if (held == weapon && (weapon != null || (object)held == null)) return;
+            Set(1f); // отпущенный посох снова светит как обычно
+            haze.Clear(); ghost = false; hazeOn = true;
+            renderers.Clear(); colors.Clear(); lights.Clear(); intensities.Clear();
+            held = weapon;
+            if (weapon == null) return;
+            foreach (MeshRenderer r in weapon.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                Material m = r.sharedMaterial;
+                if (m == null || !m.HasProperty("_EmissionColor") || !m.HasProperty("_PrimaryColor")) continue;
+                if (r.sharedMaterials.Length > 1) ghost = true;
+                Color c = m.GetColor("_EmissionColor");
+                renderers.Add(r);
+                colors.Add(c.maxColorComponent > 0.01f ? c : Fallback);
+            }
+            if (ghost)
+            {
+                foreach (ParticleSystem p in weapon.GetComponentsInChildren<ParticleSystem>(true))
+                    if (!p.name.StartsWith("shuriken")) haze.Add(p); // shuriken_* это эффекты замаха
+            }
+            if (LightIntensity == null) return;
+            foreach (NecroLight l in weapon.GetComponentsInChildren<NecroLight>(true))
+            {
+                lights.Add(l);
+                intensities.Add((float)LightIntensity.GetValue(l));
+            }
+        }
+
+        public void Set(float k)
+        {
+            for (int i = 0; i < renderers.Count; i++)
+            {
+                if (renderers[i] == null) continue;
+                renderers[i].GetPropertyBlock(block);
+                block.SetColor("_EmissionColor", colors[i] * k);
+                if (ghost)
+                {
+                    // Его кристалл яркий сам по себе, поэтому приглушаем и цвет.
+                    float c = Mathf.Lerp(0.12f, 1f, k);
+                    block.SetColor("_Color", new Color(c, c, c, 1f));
+                }
+                renderers[i].SetPropertyBlock(block);
+            }
+            if (ghost && hazeOn != k >= 1f)
+            {
+                hazeOn = k >= 1f;
+                foreach (ParticleSystem p in haze)
+                {
+                    if (p == null) continue;
+                    ParticleSystem.EmissionModule e = p.emission;
+                    e.enabled = hazeOn;
+                }
+                if (held != null && FxGroup != null)
+                {
+                    Necro.FX.WeaponFXGroup fx = FxGroup.GetValue(held) as Necro.FX.WeaponFXGroup;
+                    if (fx != null) fx.Activate(hazeOn);
+                }
+            }
+            for (int i = 0; i < lights.Count; i++)
+            {
+                if (lights[i] == null) continue;
+                LightIntensity.SetValue(lights[i], intensities[i] * k);
+                lights[i].UpdateShaderParams();
+            }
+        }
+    }
+
+    // Луч берётся из общего запаса с лучами магов, поэтому после выстрела возвращаем ему красный цвет.
+    public class BeamTint
+    {
+        static readonly Color Blue = new Color(0.1f, 0.6f, 1f, 1f);
+        readonly Dictionary<LineRenderer, Material> originals = new Dictionary<LineRenderer, Material>();
+        readonly Dictionary<Material, Material> blues = new Dictionary<Material, Material>();
+        Laser laser;
+
+        public void Apply(Laser target)
+        {
+            Restore();
+            laser = target;
+            foreach (LineRenderer line in target.GetComponentsInChildren<LineRenderer>(true))
+            {
+                Material red = line.sharedMaterial;
+                if (red == null) continue;
+                Material blue;
+                if (!blues.TryGetValue(red, out blue) || blue == null)
+                {
+                    blue = new Material(red);
+                    blue.SetColor("_Color", Blue);
+                    blues[red] = blue;
+                }
+                originals[line] = red;
+                line.sharedMaterial = blue;
+            }
+        }
+
+        public void Update()
+        {
+            if (originals.Count > 0 && (laser == null || !laser.gameObject.activeInHierarchy)) Restore();
+        }
+
+        void Restore()
+        {
+            foreach (KeyValuePair<LineRenderer, Material> p in originals)
+                if (p.Key != null) p.Key.sharedMaterial = p.Value;
+            originals.Clear();
+            laser = null;
+        }
+    }
+
+    // Попадание синего луча: слабый урон и падение.
+    public static class KnockdownHit
+    {
+        const float Damage = 0.15f; // доля от урона красного луча
+        static readonly System.Reflection.MethodInfo Knockdown = typeof(Actor).GetMethod("NotifyWeaponKnockdown",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+
+        // id обычного HitDamage сохранён: его знают игры других участников.
+        public static EffectDef Create(DataManager data)
+        {
+            EffectDef e = StaffPowers.Copy(data.Effects.Get("HitDamage"));
+            e.actorMethod = Hit;
+            return e;
+        }
+
+        public static void Hit(EffectContext context, Actor target)
+        {
+            bool blocking = target.IsBlocking;
+            target.ApplyHitDamage(context, Damage);
+            Actor source = context.sourceActor;
+            if (source == null || !target.IsAlive || !source.IsHostile(target)) return;
+            if ((int)context.hitResult == 2 && !blocking) return; // увернулся
+            // Immovable в игре стоит у боссов и рыцарей: у них нет падения.
+            if (target.IsKnockdown || target.HasTrait(Stats.Immovable)) return;
+            Vector3 push = target.Position - source.Position;
+            push.y = 0f;
+            Knockdown.Invoke(target, new object[] { push.normalized * 10f });
+            Debug.Log("[StaffMod] knockdown " + target.ActorDef.id);
         }
     }
 }
