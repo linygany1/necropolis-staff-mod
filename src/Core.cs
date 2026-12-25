@@ -148,6 +148,7 @@ namespace StaffModCore
             float left = cooldowns.Left(staff);
             if (left > 0f)
             {
+                cooldowns.Blink();
                 int sec = Mathf.CeilToInt(left);
                 Say(power.Title + ": перезарядка " + (sec / 60) + ":" + (sec % 60).ToString("00"));
                 return;
@@ -432,7 +433,21 @@ namespace StaffModCore
         readonly Dictionary<string, float> readyAt = new Dictionary<string, float>();
 
         public void Start(string staff, float seconds) { readyAt[staff] = Time.time + seconds; }
-        public void Clear() { readyAt.Clear(); }
+        public void Clear() { readyAt.Clear(); blinkAt = -10f; }
+
+        // Нажали, а посох ещё разряжен: кристалл тускло мигнёт.
+        const float BlinkRise = 0.1f, BlinkFall = 0.4f;
+        float blinkAt = -10f;
+
+        public void Blink() { if (Time.time - blinkAt > BlinkRise + BlinkFall) blinkAt = Time.time; }
+
+        float BlinkPhase()
+        {
+            float t = Time.time - blinkAt;
+            float k = t < BlinkRise ? t / BlinkRise : 1f - (t - BlinkRise) / BlinkFall;
+            return Mathf.Clamp01(k);
+        }
+
         public float Left(string staff)
         {
             float t;
@@ -445,7 +460,11 @@ namespace StaffModCore
             float t;
             if (!readyAt.TryGetValue(staff, out t)) return 1f;
             float left = t - Time.time;
-            if (left > 0f) return 0.45f * (1f - left / total);
+            if (left > 0f)
+            {
+                float charge = 0.45f * (1f - left / total);
+                return Mathf.Lerp(charge, 0.4f + 0.6f * charge, BlinkPhase()); // вспышка всегда тусклее готового посоха
+            }
             return 1f + 2f * Mathf.Clamp01(1f + left / FlashTime);
         }
     }
