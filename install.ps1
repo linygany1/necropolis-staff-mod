@@ -47,8 +47,33 @@ $module = [Mono.Cecil.ModuleDefinition]::ReadModule($dll, $params)
 $installed = [bool]($module.AssemblyReferences | Where-Object { $_.Name -eq 'NecroStaffMod' })
 
 $mod = Join-Path $PSScriptRoot 'NecroStaffMod.dll'
+$needed = @($mod)
+if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'StaffMod'))) {
+    $manifest = Join-Path $PSScriptRoot 'update\manifest.txt'
+    $needed += $manifest
+    if (Test-Path -LiteralPath $manifest) {
+        $version = [IO.File]::ReadAllLines($manifest)[0].Trim()
+        $core = Join-Path $PSScriptRoot "update\core-$version.dll"
+        $needed += $core
+    }
+}
+foreach ($f in $needed) {
+    if (-not (Test-Path -LiteralPath $f)) {
+        Write-Host "Нет файла: $f"
+        Write-Host 'Распакуй архив целиком и запусти install.cmd из распакованной папки. Игра не изменена.'; exit 1
+    }
+}
 function Copy-Mod {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'StaffMod') -Destination $managed -Recurse -Force
+    $ready = Join-Path $PSScriptRoot 'StaffMod'
+    if (Test-Path -LiteralPath $ready) {
+        Copy-Item -LiteralPath $ready -Destination $managed -Recurse -Force
+    } else {
+        # Папка скачана с GitHub целиком: версия мода лежит в update.
+        $dir = Join-Path $managed "StaffMod\$version"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        Copy-Item -LiteralPath $core -Destination (Join-Path $dir 'core.dll') -Force
+        Copy-Item -LiteralPath $manifest -Destination (Join-Path $dir 'manifest.txt') -Force
+    }
     Copy-Item -LiteralPath $mod -Destination $managed -Force
     Get-ChildItem -LiteralPath (Join-Path $managed 'StaffMod') -Recurse -File | Unblock-File
     Unblock-File -LiteralPath (Join-Path $managed 'NecroStaffMod.dll')

@@ -29,6 +29,8 @@ $sig = [Convert]::ToBase64String($rsa.SignData([Text.Encoding]::UTF8.GetBytes("N
 
 Copy-Item "$ver\core.dll" "$update\core-$Version.dll" -Force
 Copy-Item "$ver\manifest.txt" "$update\manifest.txt" -Force
+# Чтобы мод ставился и из архива, скачанного кнопкой Code на GitHub.
+Copy-Item "$dist\NecroStaffMod.dll" "$Out\NecroStaffMod.dll" -Force
 'Mono.Cecil.dll','install.ps1','install.cmd','uninstall.ps1','uninstall.cmd','README.txt' | ForEach-Object { Copy-Item "$PSScriptRoot\$_" $dist }
 Compress-Archive -Path $dist -DestinationPath (Join-Path $Out "dist\NecroStaffMod-$Version.zip") -Force
 Write-Host "Собрано: $Version"
