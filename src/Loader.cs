@@ -152,7 +152,7 @@ namespace NecroStaffMod
             catch (Exception e) { Debug.Log("[StaffMod] update manifest: " + e.Message); }
             if (m == null) { Debug.LogError("[StaffMod] update rejected: bad manifest"); yield break; }
             if (m.Version.CompareTo(Loader.Current) <= 0) { Debug.Log("[StaffMod] up to date"); yield break; }
-            if (Directory.Exists(Path.Combine(Loader.Root, m.Version.ToString()))) yield break;
+            if (IsIntact(m)) yield break;
 
             www = new WWW(Url + "core-" + m.Version + ".dll");
             started = Time.realtimeSinceStartup;
@@ -167,6 +167,13 @@ namespace NecroStaffMod
                 messageUntil = Time.realtimeSinceStartup + 10f;
             }
             catch (Exception e) { Debug.LogError("[StaffMod] update not saved: " + e.Message); }
+        }
+
+        // Версия уже скачана целой (но не запустилась): повторно не качаем. Повреждённую качаем заново.
+        static bool IsIntact(Manifest m)
+        {
+            try { return m.Matches(File.ReadAllBytes(Path.Combine(Path.Combine(Loader.Root, m.Version.ToString()), "core.dll"))); }
+            catch (Exception) { return false; }
         }
 
         static string Text(WWW www)
@@ -184,6 +191,7 @@ namespace NecroStaffMod
             Directory.CreateDirectory(temp);
             File.WriteAllBytes(Path.Combine(temp, "core.dll"), core);
             File.WriteAllText(Path.Combine(temp, "manifest.txt"), manifest);
+            if (Directory.Exists(final)) Directory.Delete(final, true);
             Directory.Move(temp, final);
         }
 
