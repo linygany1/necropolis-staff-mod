@@ -19,7 +19,6 @@ namespace StaffModCore
         public float Cooldown;
         public bool NeedsTarget;
         public bool IsBeam;
-        public bool Instant; // без анимации, сразу по нажатию
         public bool Knockdown; // луч почти не ранит, но валит с ног
         public Power(string title, float cooldown, bool needsTarget, bool isBeam, params string[] effects)
         {
@@ -39,8 +38,8 @@ namespace StaffModCore
             // синий, красный, золотой, призрачный
             { "StaffOfUnpronouncable", new Power("Сбивающий луч", 5f, false, true, "Shoot_ShellMageBeam") { Knockdown = true } },
             { "StaffOfBewilderment", new Power("Луч", 60f, false, true, "Shoot_ShellMageBeam") },
-            { "StaffOfInscruitable", new Power("Телепорт", 120f, true, false, "TeleportClose") { Instant = true } },
-            { "StaffOfWTF", new Power("Призыв", 300f, false, false, "SummonShellmageMinions") { Instant = true } },
+            { "StaffOfInscruitable", new Power("Телепорт", 120f, true, false) },
+            { "StaffOfWTF", new Power("Призыв", 300f, false, false, "SummonShellmageMinions") },
         };
 
         readonly Dictionary<string, ActionDef> casts = new Dictionary<string, ActionDef>();
@@ -74,7 +73,8 @@ namespace StaffModCore
                 SelfCheck();
             }
             if (Time.time < beamWatchUntil) HoldBeam();
-            UpdateBeamGesture();
+            UpdatePending();
+            CheckGesture();
             tint.Update();
             UpdateGlow();
             if (Input.GetKeyDown(Key)) pressedUntil = Time.time + 0.5f;
@@ -122,7 +122,11 @@ namespace StaffModCore
             if (keys == null || keys.CurMouseState != NecroKeyboardManager.MouseState.IN_GAME) return;
 
             ThirdPersonCameraControl cam = ThirdPersonCameraControl.Instance;
-            Actor actor = cam.CharacterActor;
+            CastWith(cam.CharacterActor, cam);
+        }
+
+        public void CastWith(Actor actor, ThirdPersonCameraControl cam)
+        {
             if (actor == null || !actor.IsAlive || actor.ActorDef == null) return;
 
             WeaponBody weapon = Inventory.Get(actor.gameObject, true).GetActiveEquippedFromBone("j_r_weapon", true) as WeaponBody;
@@ -152,7 +156,7 @@ namespace StaffModCore
                 if (actor.Stamina < Actor.StaminaToActivateAction * actor.GetAttackStaminaModifier(cast)) Say(power.Title + ": не хватает выносливости");
                 return;
             }
-            if (power.NeedsTarget && actor.TargetActor == null)
+            if (power.NeedsTarget && actor.TargetActor == null && cam != null)
             {
                 TargetableObject t = cam.FindBestTargetableObject();
                 if (t == null || t.actor == null || !t.actor.IsAlive || !actor.IsHostile(t.actor))
@@ -164,27 +168,64 @@ namespace StaffModCore
             }
             if (!actor.TryAttack(weapon, cast, false)) return;
 
-            if (power.Instant)
-            {
-                if (power.NeedsTarget)
-                {
-                    if (!TeleportTo(actor, actor.TargetActor)) return; // не прыгнули, перезарядку не тратим
-                }
-                else GameEffectManager.ApplyEffects(cast.triggerEffects, actor, weapon, cast, null, actor.Position);
-                cooldowns.Start(staff, power.Cooldown);
-                Debug.Log("[StaffMod] instant " + staff + " by " + actor.ActorDef.id);
-                return;
-            }
-
+            weapon.SetStriking(false, 0); // сбрасывает отметку о прошлом срабатывании
             actor.PlayAction(cast);
-            cam.ApplyAimAssist(actor.transform.forward, weapon);
+            if (cam != null) cam.ApplyAimAssist(actor.transform.forward, weapon);
             if (power.IsBeam)
             {
                 beamWeapon = weapon;
                 beamStaff = staff;
                 beamWatchUntil = Time.time + 4f;
             }
+            else pending = new Pending { Actor = actor, Weapon = weapon, Staff = staff, Power = power, Target = actor.TargetActor, Started = Time.time };
             Debug.Log("[StaffMod] cast " + staff + " by " + actor.ActorDef.id);
+        }
+
+        // Способность, которая ждёт своего момента в анимации.
+        class Pending
+        {
+            public Actor Actor, Target;
+            public WeaponBody Weapon;
+            public string Staff;
+            public Power Power;
+            public float Started;
+            public bool Triggered;
+        }
+
+        static readonly System.Reflection.FieldInfo HasTriggered = typeof(WeaponBody).GetField("hasTriggeredGameEffect",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        const float TeleportDelay = 0.35f; // чтобы жест успел быть виден до прыжка
+        Pending pending;
+
+        void UpdatePending()
+        {
+            Pending p = pending;
+            if (p == null) return;
+            float t = Time.time - p.Started;
+            if (p.Actor == null || !p.Actor.IsAlive || p.Weapon == null || p.Actor.IsStagger || p.Actor.IsKnockdown || t > 5f
+                || (!p.Triggered && t > 0.5f && !p.Actor.IsAttacking))
+            {
+                // Движение сбили: способность не сработала, перезарядка не тратится.
+                if (p.Triggered || (p.Weapon != null && (bool)HasTriggered.GetValue(p.Weapon))) Finish(p);
+                else { pending = null; Debug.Log("[StaffMod] interrupted: " + p.Staff); }
+                return;
+            }
+            if (!p.Triggered && (bool)HasTriggered.GetValue(p.Weapon)) p.Triggered = true;
+            if (p.Triggered && (!p.Power.NeedsTarget || t >= TeleportDelay)) Finish(p);
+        }
+
+        void Finish(Pending p)
+        {
+            pending = null;
+            if (p.Weapon != null) p.Weapon.SetStriking(false, 0); // сам посох при этом не бьёт
+            if (p.Power.NeedsTarget)
+            {
+                if (p.Actor == null || !p.Actor.IsAlive || p.Actor.IsStagger || p.Actor.IsKnockdown) return;
+                if (p.Target == null || !p.Target.IsAlive) { Say(p.Power.Title + ": нет цели"); return; }
+                if (!TeleportTo(p.Actor, p.Target)) return; // не прыгнули, перезарядку не тратим
+            }
+            cooldowns.Start(p.Staff, p.Power.Cooldown);
+            Debug.Log("[StaffMod] done: " + p.Staff);
         }
 
         // Те же расстояния, что у игрового TeleportClose, но без его задержки 0,25 с.
@@ -203,14 +244,17 @@ namespace StaffModCore
             return true;
         }
 
-        // Жест выстрела из жезла подключается, пока в руке посох луча.
+        // Жест выстрела из жезла подключается, пока в руке посох со способностью.
         // В наборе жезла только клипы стрельбы, удары посоха не меняются.
-        void UpdateBeamGesture()
+        void CheckGesture()
         {
             if (Time.time < nextGestureCheck) return;
             nextGestureCheck = Time.time + 0.2f;
-            if (!ThirdPersonCameraControl.HasInstance) return;
-            Actor actor = ThirdPersonCameraControl.Instance.CharacterActor;
+            if (ThirdPersonCameraControl.HasInstance) UpdateGesture(ThirdPersonCameraControl.Instance.CharacterActor);
+        }
+
+        public void UpdateGesture(Actor actor)
+        {
             if (actor == null || !actor.IsAlive || actor.ActorDef == null || actor.Body == null) return;
 
             Inventory inv = Inventory.Get(actor.gameObject, true);
@@ -218,7 +262,7 @@ namespace StaffModCore
             RangedWeapon left = inv.GetActiveEquippedFromBone("j_l_weapon", true) as RangedWeapon;
             Power power;
             bool need = left == null && right != null && right.ItemDef != null && HasWandGesture(actor.ActorDef.group)
-                && Powers.TryGetValue(right.ItemDef.id, out power) && power.IsBeam;
+                && Powers.TryGetValue(right.ItemDef.id, out power);
 
             if (need && (gestureWeapon != right || gestureBody != actor.Body))
             {
@@ -284,7 +328,7 @@ namespace StaffModCore
                     cast.ignoreWeaponStrikeEffects = true;
                     cast.strikeEffects = new EffectDef[] { KnockdownHit.Create(data) };
                 }
-                ActionDef wand = power.IsBeam && HasWandGesture(group)
+                ActionDef wand = HasWandGesture(group)
                     ? FindAction(data, group, WandMoveSet, ActionDef.IntentType.I3) : null;
                 if (wand != null)
                 {
