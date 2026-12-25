@@ -19,6 +19,7 @@ namespace StaffModCore
         public float Cooldown;
         public bool NeedsTarget;
         public bool IsBeam;
+        public bool OwnGesture; // жест из Gesture.cs вместо выстрела
         public bool Knockdown; // луч почти не ранит, но валит с ног
         public Power(string title, float cooldown, bool needsTarget, bool isBeam, params string[] effects)
         {
@@ -39,7 +40,7 @@ namespace StaffModCore
             { "StaffOfUnpronouncable", new Power("Сбивающий луч", 15f, false, true, "Shoot_ShellMageBeam") { Knockdown = true } },
             { "StaffOfBewilderment", new Power("Луч", 60f, false, true, "Shoot_ShellMageBeam") },
             { "StaffOfInscruitable", new Power("Телепорт", 90f, true, false) },
-            { "StaffOfWTF", new Power("Призыв", 300f, false, false, "SummonShellmageMinions") },
+            { "StaffOfWTF", new Power("Призыв", 300f, false, false, "SummonShellmageMinions") { OwnGesture = true } },
         };
 
         readonly Dictionary<string, ActionDef> casts = new Dictionary<string, ActionDef>();
@@ -74,6 +75,7 @@ namespace StaffModCore
             }
             if (Time.time < beamWatchUntil) HoldBeam();
             UpdatePending();
+            UpdateSlam();
             CheckGesture();
             tint.Update();
             UpdateGlow();
@@ -112,7 +114,7 @@ namespace StaffModCore
                 if (weapon != null && (weapon.ItemDef == null || !Powers.TryGetValue(weapon.ItemDef.id, out power))) weapon = null;
             }
             glow.Hold(weapon);
-            if (weapon != null) glow.Set(cooldowns.Glow(weapon.ItemDef.id, power.Cooldown));
+            if (weapon != null) glow.Set(slam.Active ? slam.Glow : cooldowns.Glow(weapon.ItemDef.id, power.Cooldown));
         }
 
         void TryCast()
@@ -169,6 +171,12 @@ namespace StaffModCore
             if (!actor.TryAttack(weapon, cast, false)) return;
 
             weapon.SetStriking(false, 0); // сбрасывает отметку о прошлом срабатывании
+            if (power.OwnGesture && slam.Begin(actor, weapon))
+            {
+                slamCast = cast; slamWeapon = weapon; slamActor = actor;
+                Debug.Log("[StaffMod] gesture " + staff + " by " + actor.ActorDef.id);
+                return;
+            }
             actor.PlayAction(cast);
             if (cam != null) cam.ApplyAimAssist(actor.transform.forward, weapon);
             if (power.IsBeam)
@@ -196,6 +204,26 @@ namespace StaffModCore
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
         const float TeleportDelay = 0.35f; // чтобы жест успел быть виден до прыжка
         Pending pending;
+        readonly RaiseAndSlam slam = new RaiseAndSlam();
+        ActionDef slamCast;
+        WeaponBody slamWeapon;
+        Actor slamActor;
+
+        void LateUpdate()
+        {
+            try { slam.Pose(); }
+            catch (Exception e) { Debug.LogError("[StaffMod] gesture: " + e); }
+        }
+
+        void UpdateSlam()
+        {
+            if (!slam.Update()) return;
+            GameEffectManager.ApplyEffects(slamCast.triggerEffects, slamActor, slamWeapon, slamCast, null, slamActor.Position);
+            CameraShakeEmitter.DoShake(slamActor.Position, 0.6f);
+            string staff = slamWeapon.ItemDef.id;
+            cooldowns.Start(staff, Powers[staff].Cooldown);
+            Debug.Log("[StaffMod] done: " + staff);
+        }
 
         void UpdatePending()
         {
