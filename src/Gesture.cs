@@ -12,10 +12,11 @@ namespace StaffModCore
         struct Key
         {
             public float Time, Lean, Plant; // Plant 1: нижний конец посоха стоит на земле
-            public Vector3 Hand, Staff, Free; // Staff: куда смотрит кристалл, Free: левая рука, если занята щитом
-            public Key(float time, Vector3 hand, Vector3 staff, Vector3 free, float lean, float plant)
+            public Vector3 Hand, Staff; // Staff: куда смотрит кристалл
+            public float Shield; // на сколько градусов отвести от тела руку со щитом
+            public Key(float time, Vector3 hand, Vector3 staff, float shield, float lean, float plant)
             {
-                Time = time; Hand = hand; Staff = staff; Free = free; Lean = lean; Plant = plant;
+                Time = time; Hand = hand; Staff = staff; Shield = shield; Lean = lean; Plant = plant;
             }
         }
 
@@ -25,14 +26,14 @@ namespace StaffModCore
 
         static readonly Key[] Keys =
         {
-            new Key(0f,      new Vector3(0.22f, 1.10f, 0.35f), new Vector3(0f, 0.95f, 0.3f),   new Vector3(-0.45f, 1.05f, 0.25f), 0f, 0f),
-            new Key(0.42f,   new Vector3(0.12f, 1.72f, 0.26f), new Vector3(0f, 1f, -0.10f),    new Vector3(-0.55f, 1.45f, 0.15f), -7f, 0f),
-            new Key(0.74f,   new Vector3(0.12f, 1.80f, 0.20f), new Vector3(0f, 1f, -0.20f),    new Vector3(-0.60f, 1.55f, 0.10f), -11f, 0f),
-            new Key(HitTime, new Vector3(0.27f, 0.98f, 0.42f), new Vector3(0f, 1f, 0.02f),     new Vector3(-0.55f, 1.00f, -0.10f), 16f, 1f),
-            new Key(OutTime, new Vector3(0.27f, 1.00f, 0.42f), new Vector3(0f, 1f, 0.02f),     new Vector3(-0.50f, 1.00f, -0.05f), 12f, 1f),
+            new Key(0f,      new Vector3(0.22f, 1.10f, 0.35f), new Vector3(0f, 0.95f, 0.3f),   0f, 0f, 0f),
+            new Key(0.42f,   new Vector3(0.16f, 1.62f, 0.40f), new Vector3(0f, 1f, -0.10f),    18f, -7f, 0f),
+            new Key(0.74f,   new Vector3(0.16f, 1.70f, 0.36f), new Vector3(0f, 1f, -0.20f),    24f, -11f, 0f),
+            new Key(HitTime, new Vector3(0.24f, 1.14f, 0.46f), new Vector3(0f, 1f, 0.02f),     8f, 16f, 1f),
+            new Key(OutTime, new Vector3(0.24f, 1.16f, 0.46f), new Vector3(0f, 1f, 0.02f),     5f, 12f, 1f),
         };
 
-        class Arm { public Transform Shoulder, Elbow, Wrist; }
+        class Arm { public Transform Shoulder, Elbow, Wrist, Fingers; }
 
         Actor actor;
         WeaponBody weapon;
@@ -100,7 +101,8 @@ namespace StaffModCore
             Arm arm = new Arm();
             return bones.TryGetValue("j_" + side + "_shoulder", out arm.Shoulder)
                 && bones.TryGetValue("j_" + side + "_elbow", out arm.Elbow)
-                && bones.TryGetValue("j_" + side + "_wrist", out arm.Wrist) ? arm : null;
+                && bones.TryGetValue("j_" + side + "_wrist", out arm.Wrist)
+                && bones.TryGetValue("j_" + side + "_middle_01", out arm.Fingers) ? arm : null;
         }
 
         // true один раз, в момент удара о землю.
@@ -141,15 +143,25 @@ namespace StaffModCore
             Vector3 dir = body.TransformDirection(k.Staff).normalized;
             Quaternion staff = Quaternion.FromToRotation(-weaponBone.right, dir) * weaponBone.rotation;
             Quaternion wrist = staff * Quaternion.Inverse(weaponBone.localRotation);
-            Reach(right, hand - wrist * weaponBone.localPosition, body.right - body.up * 0.6f);
+            Vector3 elbowOut = body.right - body.up * 0.35f;
+            Reach(right, hand - wrist * weaponBone.localPosition, elbowOut);
+            // Посох можно крутить вокруг его оси: ищем поворот, при котором кисть продолжает предплечье.
+            for (int i = 0; i < 4; i++)
+            {
+                Vector3 fingers = Vector3.ProjectOnPlane(wrist * right.Fingers.localPosition, dir);
+                Vector3 forearm = Vector3.ProjectOnPlane(right.Wrist.position - right.Elbow.position, dir);
+                float roll = Vector3.Angle(fingers, forearm) * Mathf.Sign(Vector3.Dot(Vector3.Cross(fingers, forearm), dir));
+                wrist = Quaternion.AngleAxis(roll, dir) * wrist;
+                Reach(right, hand - wrist * weaponBone.localPosition, elbowOut);
+            }
             right.Wrist.rotation = wrist;
 
             Vector3 grip = weaponBone.position;
             float planted = body.position.y + tail - grip.y;
-            weaponBone.position = grip + Vector3.up * Mathf.Clamp(planted, -0.5f, 0.3f) * k.Plant; // посох скользит в ладони до земли
+            weaponBone.position = grip + Vector3.up * Mathf.Clamp(planted, -0.68f, 0.3f) * k.Plant; // посох скользит в ладони до земли
 
             if (leftFree) Reach(left, grip - dir * GripGap * scale - body.right * 0.05f, -body.right - body.up * 0.6f);
-            else Reach(left, body.TransformPoint(k.Free * scale), -body.right - body.up * 0.6f);
+            else left.Shoulder.rotation = Quaternion.AngleAxis(-k.Shield, body.forward) * left.Shoulder.rotation; // локоть и кисть не трогаем
 
             for (int i = 0; i < moved.Length; i++) moved[i].localRotation = Quaternion.Slerp(before[i], moved[i].localRotation, weight);
             weaponBone.localPosition = Vector3.Lerp(weaponBefore, weaponBone.localPosition, weight);
@@ -163,7 +175,7 @@ namespace StaffModCore
             float f = Mathf.Clamp01((t - a.Time) / (b.Time - a.Time));
             f = b.Time == HitTime ? f * f : Mathf.SmoothStep(0f, 1f, f); // удар с разгоном
             return new Key(t, Vector3.Lerp(a.Hand, b.Hand, f), Vector3.Lerp(a.Staff, b.Staff, f),
-                Vector3.Lerp(a.Free, b.Free, f), Mathf.Lerp(a.Lean, b.Lean, f), Mathf.Lerp(a.Plant, b.Plant, f));
+                Mathf.Lerp(a.Shield, b.Shield, f), Mathf.Lerp(a.Lean, b.Lean, f), Mathf.Lerp(a.Plant, b.Plant, f));
         }
 
         // Сгибает руку так, чтобы кисть попала в точку, а локоть смотрел в сторону pole.
