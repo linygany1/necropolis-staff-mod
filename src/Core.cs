@@ -36,9 +36,9 @@ namespace StaffModCore
         static readonly Dictionary<string, Power> Powers = new Dictionary<string, Power>
         {
             // синий, красный, золотой, призрачный
-            { "StaffOfUnpronouncable", new Power("Сбивающий луч", 5f, false, true, "Shoot_ShellMageBeam") { Knockdown = true } },
+            { "StaffOfUnpronouncable", new Power("Сбивающий луч", 15f, false, true, "Shoot_ShellMageBeam") { Knockdown = true } },
             { "StaffOfBewilderment", new Power("Луч", 60f, false, true, "Shoot_ShellMageBeam") },
-            { "StaffOfInscruitable", new Power("Телепорт", 120f, true, false) },
+            { "StaffOfInscruitable", new Power("Телепорт", 90f, true, false) },
             { "StaffOfWTF", new Power("Призыв", 300f, false, false, "SummonShellmageMinions") },
         };
 
@@ -326,6 +326,7 @@ namespace StaffModCore
                 if (power.Knockdown)
                 {
                     cast.ignoreWeaponStrikeEffects = true;
+                    cast.heftMod = -20; // обычный толчок убран: падение решает только KnockdownHit
                     cast.strikeEffects = new EffectDef[] { KnockdownHit.Create(data) };
                 }
                 ActionDef wand = HasWandGesture(group)
@@ -568,8 +569,21 @@ namespace StaffModCore
             return e;
         }
 
+        // Сложность врага из таблицы игры: 3 обычный маг-улитка, 6 маг с лучом, 8 и выше самые сильные.
+        public static float Chance(int difficulty)
+        {
+            if (difficulty <= 3) return 1f;
+            if (difficulty == 4) return 0.8f;
+            if (difficulty == 5) return 0.6f;
+            if (difficulty == 6) return 0.4f;
+            if (difficulty == 7) return 0.25f;
+            return 0.1f;
+        }
+
         public static void Hit(EffectContext context, Actor target)
         {
+            float chance = Chance((int)target.ActorDef.difficultyPoints);
+            bool falls = chance >= 1f || UnityEngine.Random.value < chance;
             bool blocking = target.IsBlocking;
             target.ApplyHitDamage(context, Damage);
             Actor source = context.sourceActor;
@@ -577,6 +591,7 @@ namespace StaffModCore
             if ((int)context.hitResult == 2 && !blocking) return; // увернулся
             // Immovable в игре стоит у боссов и рыцарей: у них нет падения.
             if (target.IsKnockdown || target.HasTrait(Stats.Immovable)) return;
+            if (!falls) { Debug.Log("[StaffMod] resisted " + target.ActorDef.id + " chance=" + chance); return; }
             Vector3 push = target.Position - source.Position;
             push.y = 0f;
             Knockdown.Invoke(target, new object[] { push.normalized * 10f });
