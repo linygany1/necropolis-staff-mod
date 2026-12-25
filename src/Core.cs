@@ -66,6 +66,8 @@ namespace StaffModCore
                 if (data == null || !data.IsReady) return;
                 isChecked = true;
                 SelfCheck();
+                try { StaminaGrowth.Apply(data); }
+                catch (Exception e) { Debug.LogError("[StaffMod] stamina growth: " + e); }
             }
             UpdateSlam();
             CatchBeam();

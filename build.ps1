@@ -18,7 +18,7 @@ if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse }
 New-Item -ItemType Directory -Force $update, $ver | Out-Null
 
 & $csc @common @refs "/out:$dist\NecroStaffMod.dll" "$PSScriptRoot\src\Loader.cs"; if ($LASTEXITCODE) { exit 1 }
-& $csc @common @refs "/out:$ver\core.dll" "$PSScriptRoot\src\Core.cs" "$PSScriptRoot\src\Gesture.cs"; if ($LASTEXITCODE) { exit 1 }
+& $csc @common @refs "/out:$ver\core.dll" "$PSScriptRoot\src\Core.cs" "$PSScriptRoot\src\Gesture.cs" "$PSScriptRoot\src\Growth.cs"; if ($LASTEXITCODE) { exit 1 }
 
 $hash = (Get-FileHash -LiteralPath "$ver\core.dll" -Algorithm SHA256).Hash.ToLower()
 $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
