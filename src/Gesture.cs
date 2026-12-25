@@ -20,7 +20,7 @@ namespace StaffModCore
             }
         }
 
-        const float HitTime = 0.87f, OutTime = 1.12f, EndTime = 1.4f, InTime = 0.22f;
+        const float HitTime = 0.87f, OutLength = 0.28f, InTime = 0.22f;
         const float GripGap = 0.24f;      // левая ладонь ниже правой
         const float ShoulderHeight = 1.32f;
 
@@ -30,7 +30,7 @@ namespace StaffModCore
             new Key(0.42f,   new Vector3(0.16f, 1.62f, 0.40f), new Vector3(0f, 1f, -0.10f),    18f, -7f, 0f),
             new Key(0.74f,   new Vector3(0.16f, 1.70f, 0.36f), new Vector3(0f, 1f, -0.20f),    24f, -11f, 0f),
             new Key(HitTime, new Vector3(0.24f, 1.14f, 0.46f), new Vector3(0f, 1f, 0.02f),     8f, 16f, 1f),
-            new Key(OutTime, new Vector3(0.24f, 1.16f, 0.46f), new Vector3(0f, 1f, 0.02f),     5f, 12f, 1f),
+            new Key(HitTime + 0.25f, new Vector3(0.24f, 1.16f, 0.46f), new Vector3(0f, 1f, 0.02f),     5f, 12f, 1f),
         };
 
         class Arm { public Transform Shoulder, Elbow, Wrist, Fingers; }
@@ -42,6 +42,8 @@ namespace StaffModCore
         Arm right, left;
         bool leftFree;
         float scale, started;
+        float outTime; // когда герой начинает отпускать позу
+        float head; // от хвата до верхушки посоха
         float tail; // от хвата до нижнего конца посоха
         bool hit;
 
@@ -57,7 +59,11 @@ namespace StaffModCore
             }
         }
 
-        public bool Begin(Actor a, WeaponBody w)
+        // Середина кристалла: отсюда выходит луч.
+        public Vector3 Crystal { get; private set; }
+
+        // hold: сколько стоять с упёртым посохом после удара.
+        public bool Begin(Actor a, WeaponBody w, float hold)
         {
             Dictionary<string, Transform> bones = new Dictionary<string, Transform>();
             foreach (Transform t in a.Body.GetComponentsInChildren<Transform>())
@@ -72,16 +78,20 @@ namespace StaffModCore
             actor = a; weapon = w; body = a.Body.transform;
             leftFree = Inventory.Get(a.gameObject, true).GetActiveEquippedFromBone("j_l_weapon", true) == null;
             scale = body.InverseTransformPoint(spine[2].position).y / ShoulderHeight;
-            tail = MeasureTail();
+            Measure();
+            outTime = HitTime + hold;
             started = Time.time;
             hit = false;
+            // Блокировка запоминает последнюю скорость, без этого герой на бегу едет дальше.
+            a.SetMoveForward(0f, true);
+            a.SetMoveStrafe(0f, true);
             a._OnSetAnimLock(1); // на время жеста герой стоит и не бьёт
             return true;
         }
 
-        float MeasureTail()
+        void Measure()
         {
-            float longest = 0f;
+            float longest = 0f, highest = 0f;
             foreach (MeshFilter f in weapon.GetComponentsInChildren<MeshFilter>())
             {
                 if (f.sharedMesh == null || !f.name.StartsWith("sm_")) continue; // без сферы света у кристалла
@@ -91,9 +101,11 @@ namespace StaffModCore
                     Vector3 corner = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) * 2 - 1, (i & 2) - 1, (i & 4) / 2 - 1));
                     float along = Vector3.Dot(f.transform.TransformPoint(corner) - weaponBone.position, weaponBone.right);
                     longest = Mathf.Max(longest, along);
+                    highest = Mathf.Max(highest, -along);
                 }
             }
-            return Mathf.Clamp(longest, 0.4f, 1.3f);
+            tail = Mathf.Clamp(longest, 0.4f, 1.3f);
+            head = Mathf.Clamp(highest, 0.5f, 1.5f);
         }
 
         static Arm FindArm(Dictionary<string, Transform> bones, string side)
@@ -118,7 +130,7 @@ namespace StaffModCore
                 return false;
             }
             float t = Time.time - started;
-            if (t >= EndTime) { actor._OnClearAnimLock(); actor = null; return false; }
+            if (t >= outTime + OutLength) { actor._OnClearAnimLock(); actor = null; return false; }
             if (hit || t < HitTime) return false;
             hit = true;
             return true;
@@ -129,7 +141,7 @@ namespace StaffModCore
         {
             if (!Active || body == null || weaponBone == null) return;
             float t = Time.time - started;
-            float weight = Mathf.SmoothStep(0f, 1f, t / InTime) * (1f - Mathf.SmoothStep(0f, 1f, (t - OutTime) / (EndTime - OutTime)));
+            float weight = Mathf.SmoothStep(0f, 1f, t / InTime) * (1f - Mathf.SmoothStep(0f, 1f, (t - outTime) / OutLength));
             Key k = Sample(t);
 
             Transform[] moved = { spine[0], spine[1], spine[2], right.Shoulder, right.Elbow, right.Wrist, left.Shoulder, left.Elbow, left.Wrist, weaponBone };
@@ -165,6 +177,7 @@ namespace StaffModCore
 
             for (int i = 0; i < moved.Length; i++) moved[i].localRotation = Quaternion.Slerp(before[i], moved[i].localRotation, weight);
             weaponBone.localPosition = Vector3.Lerp(weaponBefore, weaponBone.localPosition, weight);
+            Crystal = weaponBone.position - weaponBone.right * (head - 0.12f);
         }
 
         static Key Sample(float t)
