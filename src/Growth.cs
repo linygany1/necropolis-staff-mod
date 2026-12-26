@@ -13,7 +13,8 @@ namespace StaffModCore
     // К четырём улучшениям игры добавлены ещё два: они дают только запас сил.
     public static class StaminaGrowth
     {
-        public const float PerLevel = 10f; // за шесть улучшений 100 -> 160
+        public const float PerLevel = 10f; // за первые четыре улучшения 100 -> 140
+        public const float PerExtraLevel = 15f; // за пятое и шестое 140 -> 170
         const int ExtraLevels = 2;
         const int ExtraPriceStep = 1500; // 3500 за четвёртое, затем 5000 и 6500
         const string Upgrade = "Restoration_Upgrade";
@@ -39,7 +40,7 @@ namespace StaffModCore
             gameMultiplier = Actor.RestorationMultiplier;
             Actor.RestorationCap = gameCap + ExtraLevels;
             isReady = true;
-            Debug.Log("[StaffMod] stamina growth +" + PerLevel + ", upgrades " + Actor.RestorationCap);
+            Debug.Log("[StaffMod] stamina growth +" + PerLevel + "/+" + PerExtraLevel + ", upgrades " + Actor.RestorationCap);
         }
 
         static bool isReady;
@@ -47,17 +48,17 @@ namespace StaffModCore
         static float gameMultiplier;
         static int pricedLevel = -1;
 
-        // Сколько здоровья уже снято с героя за добавочные улучшения. Предмет-улучшение
+        // Сколько добавочных улучшений уже поправлено: здоровье снято, запас сил доведён до +15. Предмет-улучшение
         // создаётся заново вместе с характеристиками героя, поэтому счёт ведётся по нему.
-        static readonly Dictionary<Item, int> removed = new Dictionary<Item, int>();
+        static readonly Dictionary<Item, int> corrected = new Dictionary<Item, int>();
 
-        // Вызывать в LateUpdate: покупка идёт в сопрограмме, и лишнее здоровье снимается в том же кадре.
+        // Вызывать в LateUpdate: покупка идёт в сопрограмме, и поправка ложится в том же кадре.
         public static void Update()
         {
             if (!isReady) return;
             if (LazySingletonBehavior<ActorManager>.HasInstance)
                 foreach (Actor actor in LazySingletonBehavior<ActorManager>.Instance.Actors)
-                    if (actor != null && actor.IsPlayer) RemoveExtraHealth(actor);
+                    if (actor != null && actor.IsPlayer) CorrectExtraLevels(actor);
 
             if (!ThirdPersonCameraControl.HasInstance) return;
             Actor hero = ThirdPersonCameraControl.Instance.CharacterActor;
@@ -72,16 +73,20 @@ namespace StaffModCore
 
         static int Level(Item upgrade) { return upgrade == null ? 0 : upgrade.intValue; }
 
-        static void RemoveExtraHealth(Actor actor)
+        static void CorrectExtraLevels(Actor actor)
         {
             Inventory inventory = Inventory.Get(actor.gameObject, true);
             Item upgrade = inventory == null ? null : inventory.GetUpgrade(Upgrade);
             if (upgrade == null) return;
             int extra = Mathf.Max(0, upgrade.intValue - gameCap), done;
-            removed.TryGetValue(upgrade, out done);
+            corrected.TryGetValue(upgrade, out done);
             if (extra == done) return;
-            removed[upgrade] = extra;
-            actor.AddMods(new[] { new StatModPair(Stats.DefendBonus, done - extra) });
+            corrected[upgrade] = extra;
+            actor.AddMods(new[]
+            {
+                new StatModPair(Stats.DefendBonus, done - extra),
+                new StatModPair(Stats.StaminaMax, (extra - done) * (PerExtraLevel - PerLevel))
+            });
         }
 
         public static int Price(int level)
