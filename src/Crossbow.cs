@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using HBS;
 using InControl;
 using Necro;
@@ -21,6 +22,8 @@ namespace StaffModCore
         const string Bone = "j_l_weapon";
         const float ReloadFrom = 0.42f; // тяжёлый выстрел: отсюда начинается перезарядка
         const float ReloadDone = 0.8f;  // болты уже в арбалете
+        const int FanBolts = 3;         // тяжёлый выстрел: столько болтов веером
+        const float FanAngle = 10f;     // градусов между соседними болтами
         const InputControlType BuyKey = InputControlType.Action3;
 
         // В сохранении нет места для «ноль болтов», поэтому хранится число на единицу больше.
@@ -39,12 +42,18 @@ namespace StaffModCore
 
         public static Action<string> Say = delegate { };
 
+        static readonly FieldInfo LaunchedAt = typeof(Projectile).GetField("setTrajectoryTime", Private);
+        static readonly MethodInfo SetVelocity = typeof(Projectile).GetProperty("launchVelocity").GetSetMethod(true);
+        static readonly MethodInfo SendTrajectory = typeof(Projectile).GetMethod("NetworkSendTrajectory", Private);
+
         class Shot
         {
             public ActionDef Def;
             public float Stamina;
             public float Exhaustion;
+            public int Attack;
             public bool Heavy;
+            public ActionDef Light;  // обычный выстрел того же героя
         }
 
         static readonly List<Shot> shots = new List<Shot>();
@@ -54,6 +63,8 @@ namespace StaffModCore
         static bool toldEmpty;
         static bool buyPressed;
         static WeaponBody current;
+        static Shot last;
+        static bool wantSound;         // перезарядка началась с середины движения, её звук ещё не сыгран
 
         public static void Apply(DataManager data)
         {
@@ -62,9 +73,12 @@ namespace StaffModCore
                 ActionDef a = data.ActionDefs.Get(id);
                 if (a == null || !a.ContainsMoveSet(MoveSetName)) continue;
                 if (a.group != "Thief" && a.group != "Brute" && a.group != "Arcanist") continue; // только герои
-                shots.Add(new Shot { Def = a, Stamina = a.staminaCostAdj, Exhaustion = a.exhaustion,
+                shots.Add(new Shot { Def = a, Stamina = a.staminaCostAdj, Exhaustion = a.exhaustion, Attack = a.attackMod,
                     Heavy = a.intentType == ActionDef.IntentType.I4 });
             }
+            foreach (Shot heavy in shots)
+                foreach (Shot light in shots)
+                    if (heavy.Heavy && !light.Heavy && light.Def.group == heavy.Def.group) heavy.Light = light.Def;
             Debug.Log("[StaffMod] crossbow ammo " + Magazine + "/" + Max + ", shots " + shots.Count);
         }
 
@@ -102,23 +116,37 @@ namespace StaffModCore
             }
             UpdateCounter(weapon == null || !actor.IsAlive ? null : inv);
             UpdateShop(inv);
-            if (weapon == null) { current = null; wantReload = false; return; }
+            if (weapon == null) { current = null; wantReload = false; wantSound = false; Mute(actor, false); return; }
 
             bool fired = (bool)Triggered.GetValue(weapon);
             if (weapon != current) { current = weapon; wasFired = fired; wantReload = false; }
+            Shot shot = actor.IsAlive && actor.IsAttacking ? Find(actor.CurrentAction) : null;
             if (fired && !wasFired && armed)
             {
-                int left = Mathf.Max(0, Total(inv) - 1);
-                int loaded = Mathf.Max(0, Loaded(inv) - 1);
+                int loaded = Loaded(inv);
+                int spent = Mathf.Min(shot != null && shot.Heavy && !IsMortar(weapon) ? FanBolts : 1, loaded);
+                if (spent > 1) Fan(actor, weapon, shot.Def, spent);
+                loaded -= spent;
+                int left = Mathf.Max(0, Total(inv) - spent);
                 Write(inv, left, loaded);
                 if (loaded == 0 && left > 0) wantReload = true;
             }
             wasFired = fired;
+            Spread(weapon);
             SetArmed(Loaded(inv) > 0);
-            Shot shot = actor.IsAlive && actor.IsAttacking ? Find(actor.CurrentAction) : null;
+            foreach (Shot s in shots) // каждый болт веера бьёт как обычный выстрел
+                if (s.Heavy && s.Light != null) s.Def.attackMod = IsMortar(weapon) ? s.Attack : s.Light.attackMod;
+            if (shot != null) last = shot;
+            // Выстрела нет, значит и звука его быть не должно. На перезарядку это не распространяется.
+            Mute(actor, shot != null && !armed && !fired && (!shot.Heavy || Total(inv) == 0)
+                || muted && shot != null && !armed);
+            if (shot == null) wantSound = false;
             if (shot != null) Attacking(actor, inv, shot, fired);
             else if (wantReload && CanReload(actor)) Reload(actor, inv);
         }
+
+        // Мортира стреляет бомбами, их взрыв ранит и самого стрелка: три сразу его убивают. Тяжёлый выстрел у неё прежний.
+        public static bool IsMortar(WeaponBody weapon) { return weapon != null && weapon.ItemDef.id == "Mortar"; }
 
         static Shot Find(ActionDef def)
         {
@@ -140,6 +168,50 @@ namespace StaffModCore
             }
         }
 
+        // Обычный выстрел уже выпустил один болт, добавляем остальные и разводим их в стороны.
+        static readonly List<Projectile> fan = new List<Projectile>();
+        static int fanSize;
+        static float fanTime;
+
+        static void Fan(Actor actor, WeaponBody weapon, ActionDef action, int count)
+        {
+            fan.Clear();
+            fanSize = count;
+            fanTime = Time.time;
+            Vector3 at = weapon.transform.position;
+            for (int i = 1; i < count; i++)
+                GameEffectManager.ApplyEffects(weapon.ItemDef.triggerEffects, actor, weapon, action, null, at, at, false);
+        }
+
+        static void Spread(WeaponBody weapon)
+        {
+            if (fan.Count >= fanSize || Time.time > fanTime + 0.5f) return;
+            foreach (Projectile p in UnityEngine.Object.FindObjectsOfType<Projectile>())
+            {
+                if (fan.Count >= fanSize) break;
+                if (p.sourceWeapon != weapon || !p.Launched || fan.Contains(p)) continue;
+                if ((float)LaunchedAt.GetValue(p) < fanTime - 0.2f) continue; // болт прошлого выстрела
+                fan.Add(p);
+                if (fan.Count == 1) continue; // первый летит точно в цель
+                Quaternion turn = Quaternion.AngleAxis(fan.Count == 2 ? -FanAngle : FanAngle, Vector3.up);
+                Vector3 old = p.launchVelocity;
+                Vector3 now = turn * old;
+                p.GetComponent<Rigidbody>().AddForce(now - old, ForceMode.VelocityChange);
+                p.transform.rotation = turn * p.transform.rotation;
+                SetVelocity.Invoke(p, new object[] { now });
+                SendTrajectory.Invoke(p, new object[] { now, p.transform.rotation }); // остальным игрокам
+            }
+        }
+
+        // Своя игровая черта «без звуков атаки»: предметы её не дают, поэтому снимать можно всегда.
+        static bool muted;
+
+        static void Mute(Actor actor, bool value)
+        {
+            muted = value;
+            if (actor != null && actor.HasTrait(Stats.MuteAttackSounds) != value) actor.Set(Stats.MuteAttackSounds, value ? 1f : 0f);
+        }
+
         static void Attacking(Actor actor, Inventory inv, Shot shot, bool fired)
         {
             int total = Total(inv);
@@ -156,8 +228,14 @@ namespace StaffModCore
             {
                 Animator a = actor.thisAnimator.GameObject.GetComponent<Animator>();
                 if (a != null) a.Play(actor.thisAnimator.GetCurrentState(0), 0, ReloadFrom);
+                wantSound = true;
             }
-            else if (t >= ReloadDone && t < 1f)
+            if (wantSound && t >= ReloadSound.At(shot.Def, current) && t < 1f)
+            {
+                wantSound = false;
+                ReloadSound.Play(actor, shot.Def, current);
+            }
+            if (t >= ReloadDone && t < 1f)
             {
                 wantReload = false;
                 int loaded = Mathf.Min(Magazine, total);
@@ -174,8 +252,10 @@ namespace StaffModCore
         {
             wantReload = false; // прервали перезарядку: начнётся снова при следующей попытке выстрелить
             if (Total(inv) == 0 || Loaded(inv) > 0) return;
-            ActionDef heavy = actor.GetActionFromIntent(ActionDef.IntentType.I4);
-            if (Find(heavy) != null) actor.PlayAction(heavy);
+            // У ледяного, ядовитого и других особых арбалетов своя пауза между выстрелами, и игра в это время
+            // не даёт выбрать тяжёлый выстрел. Перезарядке она не мешает, поэтому берём движение сами.
+            foreach (Shot s in shots)
+                if (last != null && s.Heavy && s.Def.group == last.Def.group) { actor.PlayAction(s.Def); return; }
         }
 
         static bool MenuOpen
@@ -266,5 +346,80 @@ namespace StaffModCore
             layout.AddButton(BuyKey, text, delegate { buyPressed = true; },
                 count > 0 ? ButtonTextLayout.ButtonState.ACTIVE : ButtonTextLayout.ButtonState.INACTIVE);
         }
+    }
+
+    // В игре звук перезарядки это часть звука тяжёлого выстрела, отдельно его не вызвать.
+    // Поэтому загружаем крошечный банк Wwise: в нём только команды «сыграть этот звук», сами звуки лежат в банках героев.
+    public static class ReloadSound
+    {
+        const uint BankId = 0x5AF0B0A7;
+        const uint FirstId = 0x5AF01000;
+        const uint BruteBank = 0x2344338B, ThiefBank = 0x46807A4F;
+        static readonly uint[] BruteBow = { 1014636182 };
+        static readonly uint[] ThiefBow = { 913570668 };
+        static readonly uint[] BruteMortar = { 177807470, 302988241, 470372158, 525413246, 728840930 };
+        static readonly uint[] ThiefMortar = { 181744989, 291074393, 809116387, 960091751, 984070133 };
+
+        static bool loaded;
+
+        // Момент движения, в который этот звук слышен после обычного тяжёлого выстрела.
+        public static float At(ActionDef def, WeaponBody weapon)
+        {
+            return def.group == "Brute" ? (Crossbow.IsMortar(weapon) ? 0.57f : 0.49f) : 0.51f;
+        }
+
+        public static void Play(Actor actor, ActionDef def, WeaponBody weapon)
+        {
+            if (actor.Body == null) return;
+            bool brute = def.group == "Brute";
+            uint[] list = Crossbow.IsMortar(weapon) ? (brute ? BruteMortar : ThiefMortar) : (brute ? BruteBow : ThiefBow);
+            uint id = FirstId + list[UnityEngine.Random.Range(0, list.Length)];
+            if (!loaded) Load();
+            if (AkSoundEngine.PostEvent(id, actor.Body.gameObject) != 0) return;
+            Load(); // игра могла выгрузить банки
+            if (AkSoundEngine.PostEvent(id, actor.Body.gameObject) == 0) Debug.Log("[StaffMod] reload sound failed");
+        }
+
+        static void Load()
+        {
+            loaded = true;
+            byte[] bank = Build();
+            // Wwise читает банк прямо из этой памяти, поэтому она не освобождается; адрес кратен 16.
+            IntPtr raw = Marshal.AllocHGlobal(bank.Length + 16);
+            IntPtr aligned = new IntPtr((raw.ToInt64() + 15) & ~15L);
+            Marshal.Copy(bank, 0, aligned, bank.Length);
+            uint id;
+            Debug.Log("[StaffMod] reload sound bank: " + AkSoundEngine.LoadBank(aligned, (uint)bank.Length, out id));
+        }
+
+        static byte[] Build()
+        {
+            var items = new List<byte>();
+            uint count = 0;
+            foreach (uint t in BruteBow) count += Add(items, t, BruteBank);
+            foreach (uint t in BruteMortar) count += Add(items, t, BruteBank);
+            foreach (uint t in ThiefBow) count += Add(items, t, ThiefBank);
+            foreach (uint t in ThiefMortar) count += Add(items, t, ThiefBank);
+            var b = new List<byte>();
+            Tag(b, "BKHD"); Int(b, 28);
+            Int(b, 113); Int(b, BankId); Int(b, 0); Int(b, 1); Int(b, 0x66C); Int(b, 0); Int(b, 0);
+            Tag(b, "HIRC"); Int(b, (uint)items.Count + 4); Int(b, count);
+            b.AddRange(items);
+            return b.ToArray();
+        }
+
+        // Событие и его единственное действие «играть».
+        static uint Add(List<byte> b, uint target, uint bank)
+        {
+            uint action = FirstId + target + 0x01000000;
+            b.Add(3); Int(b, 18); Int(b, action);
+            b.Add(3); b.Add(4); Int(b, target);
+            b.Add(0); b.Add(0); b.Add(0); b.Add(4); Int(b, bank);
+            b.Add(4); Int(b, 12); Int(b, FirstId + target); Int(b, 1); Int(b, action);
+            return 2;
+        }
+
+        static void Tag(List<byte> b, string s) { foreach (char c in s) b.Add((byte)c); }
+        static void Int(List<byte> b, uint v) { b.AddRange(BitConverter.GetBytes(v)); }
     }
 }

@@ -501,9 +501,6 @@ namespace StaffModCore
         static readonly System.Reflection.FieldInfo LightIntensity = typeof(NecroLight).GetField("m_Intensity",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
 
-        static readonly System.Reflection.FieldInfo FxGroup = typeof(WeaponBody).GetField("fxGroup",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-
         readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
         readonly List<Renderer> renderers = new List<Renderer>();
         readonly List<Color> colors = new List<Color>();
@@ -514,22 +511,22 @@ namespace StaffModCore
 
         // Самый большой радиус света у остальных посохов игры 5, у светильника вдвое больше.
         const float LampRange = 10f;
-        const float LampGlow = 2.5f, LampLight = 0.8f; // прибавка к яркости кристалла и света
-        // Свой кристалл у призрачного посоха тёмный, и обычное мигание на нём не видно.
-        static readonly Color GhostBlink = new Color(0.4f, 1.6f, 1.3f, 0f);
+        // Светильник: свет вокруг сильнее, а сам кристалл чуть тусклее обычного, чтобы не слепил.
+        const float LampGlow = -0.3f, LampLight = 0.8f;
+        // Призрачный кристалл бледный за счёт своего цвета, а не свечения. Если его погасить, остаётся голубой отсвет,
+        // поэтому разряженный посох только тускнеет, дымка и ореол остаются.
+        const float GhostDim = 0.4f;
+        static readonly Color GhostBlink = new Color(0.5f, 0.75f, 0.65f, 0f);
         static readonly System.Reflection.FieldInfo LightRange = typeof(NecroLight).GetField("m_Range",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-        // У призрачного посоха кроме кристалла светятся ореол и дымка.
-        readonly List<ParticleSystem> haze = new List<ParticleSystem>();
         bool ghost;
-        bool hazeOn;
         WeaponBody held;
 
         public void Hold(WeaponBody weapon)
         {
             if (held == weapon && (weapon != null || (object)held == null)) return;
             Set(1f); // отпущенный посох снова светит как обычно
-            haze.Clear(); ghost = false; hazeOn = true;
+            ghost = false;
             renderers.Clear(); colors.Clear(); lights.Clear(); intensities.Clear(); ranges.Clear();
             held = weapon;
             if (weapon == null) return;
@@ -543,11 +540,6 @@ namespace StaffModCore
                 Color c = m.GetColor("_EmissionColor");
                 renderers.Add(r);
                 colors.Add(c.maxColorComponent > 0.01f ? c : Fallback);
-            }
-            if (ghost)
-            {
-                foreach (ParticleSystem p in weapon.GetComponentsInChildren<ParticleSystem>(true))
-                    if (!p.name.StartsWith("shuriken")) haze.Add(p); // shuriken_* это эффекты замаха
             }
             if (LightIntensity == null) return;
             foreach (NecroLight l in weapon.GetComponentsInChildren<NecroLight>(true))
@@ -567,32 +559,17 @@ namespace StaffModCore
                 block.SetColor("_EmissionColor", colors[i] * (k + LampGlow * lamp) + (ghost ? GhostBlink * blink : Color.clear));
                 if (ghost)
                 {
-                    // Его кристалл яркий сам по себе, поэтому приглушаем и цвет.
-                    float c = Mathf.Lerp(0.12f, 1f, k);
+                    float c = Mathf.Lerp(GhostDim, 1f, Mathf.Max(k, 0.8f * blink));
                     block.SetColor("_Color", new Color(c, c, c, 1f));
                 }
                 renderers[i].SetPropertyBlock(block);
             }
-            if (ghost && hazeOn != k >= 1f)
-            {
-                hazeOn = k >= 1f;
-                foreach (ParticleSystem p in haze)
-                {
-                    if (p == null) continue;
-                    ParticleSystem.EmissionModule e = p.emission;
-                    e.enabled = hazeOn;
-                }
-                if (held != null && FxGroup != null)
-                {
-                    Necro.FX.WeaponFXGroup fx = FxGroup.GetValue(held) as Necro.FX.WeaponFXGroup;
-                    if (fx != null) fx.Activate(hazeOn);
-                }
-            }
             for (int i = 0; i < lights.Count; i++)
             {
                 if (lights[i] == null) continue;
-                LightIntensity.SetValue(lights[i], intensities[i] * (k + LampLight * lamp + (ghost ? 0.3f * blink : 0f)));
-                if (lamp != lampNow && ranges[i] > 2f) // маленький свет у самого кристалла не трогаем
+                bool small = ranges[i] <= 2f; // маленький свет у самого кристалла светильником не усиливаем
+                LightIntensity.SetValue(lights[i], intensities[i] * (k + (small ? 0f : LampLight * lamp) + (ghost ? 0.3f * blink : 0f)));
+                if (lamp != lampNow && !small)
                 {
                     LightRange.SetValue(lights[i], Mathf.Lerp(ranges[i], LampRange, lamp));
                     lights[i].GetComponent<MeshFilter>().sharedMesh = lights[i].GetMesh();
