@@ -17,6 +17,7 @@ namespace StaffModCore
         public string Title;
         public string[] Effects;
         public float Cooldown;
+        public float Duration; // светильник: сколько горит, перезарядка идёт после этого
         public bool NeedsTarget;
         public bool IsBeam;
         public bool OnSelf; // враг не нужен, поворачиваться не к кому
@@ -33,6 +34,8 @@ namespace StaffModCore
         const string MoveSetName = "ms-weapon-staff";
         const ActionDef.IntentType CastIntent = ActionDef.IntentType.I1H; // заряженный удар посохом о землю
 
+        static readonly Power Lamp = new Power("Светильник", 30f, false, false) { OnSelf = true, Duration = 60f };
+
         static readonly Dictionary<string, Power> Powers = new Dictionary<string, Power>
         {
             // синий, красный, золотой, призрачный
@@ -40,6 +43,10 @@ namespace StaffModCore
             { "StaffOfBewilderment", new Power("Луч", 60f, false, true, "Shoot_ShellMageBeam") },
             { "StaffOfInscruitable", new Power("Телепорт", 90f, true, false) },
             { "StaffOfWTF", new Power("Призыв", 300f, false, false, "SummonShellmageMinions") { OnSelf = true } },
+            // Два посоха Тенерождённых выглядят одинаково, поэтому способность и перезарядка у них общие.
+            // У самих врагов ничего не меняется: способностью пользуется только игрок.
+            { "ShadowbornBoltStaff", Lamp },
+            { "ShadowbornScatterbombStaff", Lamp },
         };
 
         readonly Dictionary<string, ActionDef> casts = new Dictionary<string, ActionDef>();
@@ -78,7 +85,7 @@ namespace StaffModCore
             if (Input.GetKeyDown(TestKey)) DropStaffs();
         }
 
-        // Роняет все четыре посоха под ноги герою.
+        // Роняет все посохи со способностями под ноги герою.
         const KeyCode TestKey = KeyCode.F8;
 
         void DropStaffs()
@@ -108,7 +115,9 @@ namespace StaffModCore
                 if (weapon != null && (weapon.ItemDef == null || !Powers.TryGetValue(weapon.ItemDef.id, out power))) weapon = null;
             }
             glow.Hold(weapon);
-            if (weapon != null) glow.Set(slam.Active ? slam.Glow : cooldowns.Glow(weapon.ItemDef.id, power.Cooldown));
+            if (weapon == null) return;
+            if (slam.Active) glow.Set(slam.Glow);
+            else glow.Set(cooldowns.Glow(power), cooldowns.Lamp(power), cooldowns.BlinkPhase(power));
         }
 
         void TryCast()
@@ -139,12 +148,16 @@ namespace StaffModCore
             ActionDef cast = GetCast(actor.ActorDef.group, staff, power);
             if (cast == null) { Say(power.Title + ": персонаж не поддерживается"); return; }
 
-            float left = cooldowns.Left(staff);
+            float left = cooldowns.Left(power);
+            if (left > power.Cooldown)
+            {
+                Say(power.Title + ": горит ещё " + Clock(left - power.Cooldown));
+                return;
+            }
             if (left > 0f)
             {
                 cooldowns.Blink();
-                int sec = Mathf.CeilToInt(left);
-                Say(power.Title + ": перезарядка " + (sec / 60) + ":" + (sec % 60).ToString("00"));
+                Say(power.Title + ": перезарядка " + Clock(left));
                 return;
             }
             // Сначала проверка без траты выносливости.
@@ -183,6 +196,8 @@ namespace StaffModCore
             catch (Exception e) { Debug.LogError("[StaffMod] gesture: " + e); }
             try { UpdateBeam(); }
             catch (Exception e) { Debug.LogError("[StaffMod] beam: " + e); StopBeam(); }
+            try { StaminaGrowth.Update(); }
+            catch (Exception e) { Debug.LogError("[StaffMod] stamina growth: " + e); }
         }
 
         void UpdateSlam()
@@ -198,7 +213,7 @@ namespace StaffModCore
             }
             else if (power.IsBeam) StartBeam(power);
             else GameEffectManager.ApplyEffects(slamCast.triggerEffects, slamActor, slamWeapon, slamCast, null, slamActor.Position);
-            cooldowns.Start(staff, power.Cooldown);
+            cooldowns.Start(power);
             Debug.Log("[StaffMod] done: " + staff);
         }
 
@@ -384,6 +399,12 @@ namespace StaffModCore
                 }
         }
 
+        static string Clock(float seconds)
+        {
+            int sec = Mathf.CeilToInt(seconds);
+            return (sec / 60) + ":" + (sec % 60).ToString("00");
+        }
+
         void Say(string text)
         {
             message = text;
@@ -408,9 +429,9 @@ namespace StaffModCore
     public class Cooldowns
     {
         const float FlashTime = 0.8f;
-        readonly Dictionary<string, float> readyAt = new Dictionary<string, float>();
+        readonly Dictionary<Power, float> readyAt = new Dictionary<Power, float>();
 
-        public void Start(string staff, float seconds) { readyAt[staff] = Time.time + seconds; }
+        public void Start(Power power) { readyAt[power] = Time.time + power.Duration + power.Cooldown; }
         public void Clear() { readyAt.Clear(); blinkAt = -10f; }
 
         // Нажали, а посох ещё разряжен: кристалл тускло мигнёт.
@@ -419,29 +440,42 @@ namespace StaffModCore
 
         public void Blink() { if (Time.time - blinkAt > BlinkRise + BlinkFall) blinkAt = Time.time; }
 
-        float BlinkPhase()
+        public float BlinkPhase(Power power)
         {
+            float left = Left(power);
+            if (left <= 0f || left > power.Cooldown) return 0f;
             float t = Time.time - blinkAt;
             float k = t < BlinkRise ? t / BlinkRise : 1f - (t - BlinkRise) / BlinkFall;
             return Mathf.Clamp01(k);
         }
 
-        public float Left(string staff)
+        public float Left(Power power)
         {
             float t;
-            return readyAt.TryGetValue(staff, out t) ? Mathf.Max(0f, t - Time.time) : 0f;
+            return readyAt.TryGetValue(power, out t) ? Mathf.Max(0f, t - Time.time) : 0f;
+        }
+
+        // Светильник: 1, пока горит, с плавным началом и концом.
+        public float Lamp(Power power)
+        {
+            if (power.Duration <= 0f) return 0f;
+            float burn = Left(power) - power.Cooldown;
+            return burn <= 0f ? 0f : Mathf.Clamp01(Mathf.Min((power.Duration - burn) / 0.4f, burn / 2f));
         }
 
         // 0 сразу после применения, до 0,45 к концу перезарядки, вспышка до 3 и ровная 1, когда готово.
-        public float Glow(string staff, float total)
+        // Светильник, пока разряжен, светит ровно вполсилы.
+        public float Glow(Power power)
         {
             float t;
-            if (!readyAt.TryGetValue(staff, out t)) return 1f;
+            if (!readyAt.TryGetValue(power, out t)) return 1f;
             float left = t - Time.time;
             if (left > 0f)
             {
-                float charge = 0.45f * (1f - left / total);
-                return Mathf.Lerp(charge, 0.4f + 0.6f * charge, BlinkPhase()); // вспышка всегда тусклее готового посоха
+                float blink = BlinkPhase(power);
+                if (power.Duration > 0f) return Mathf.Lerp(Mathf.Lerp(0.5f, 1f, Lamp(power)), 0.85f, blink);
+                float charge = 0.45f * (1f - left / power.Cooldown);
+                return Mathf.Lerp(charge, 0.4f + 0.6f * charge, blink); // вспышка всегда тусклее готового посоха
             }
             return 1f + 2f * Mathf.Clamp01(1f + left / FlashTime);
         }
@@ -462,6 +496,16 @@ namespace StaffModCore
         readonly List<Color> colors = new List<Color>();
         readonly List<NecroLight> lights = new List<NecroLight>();
         readonly List<float> intensities = new List<float>();
+        readonly List<float> ranges = new List<float>();
+        float lampNow;
+
+        // Самый большой радиус света у остальных посохов игры 5, у светильника вдвое больше.
+        const float LampRange = 10f;
+        const float LampGlow = 2.5f, LampLight = 0.8f; // прибавка к яркости кристалла и света
+        // Свой кристалл у призрачного посоха тёмный, и обычное мигание на нём не видно.
+        static readonly Color GhostBlink = new Color(0.4f, 1.6f, 1.3f, 0f);
+        static readonly System.Reflection.FieldInfo LightRange = typeof(NecroLight).GetField("m_Range",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
         // У призрачного посоха кроме кристалла светятся ореол и дымка.
         readonly List<ParticleSystem> haze = new List<ParticleSystem>();
         bool ghost;
@@ -473,13 +517,15 @@ namespace StaffModCore
             if (held == weapon && (weapon != null || (object)held == null)) return;
             Set(1f); // отпущенный посох снова светит как обычно
             haze.Clear(); ghost = false; hazeOn = true;
-            renderers.Clear(); colors.Clear(); lights.Clear(); intensities.Clear();
+            renderers.Clear(); colors.Clear(); lights.Clear(); intensities.Clear(); ranges.Clear();
             held = weapon;
             if (weapon == null) return;
             foreach (MeshRenderer r in weapon.GetComponentsInChildren<MeshRenderer>(true))
             {
                 Material m = r.sharedMaterial;
-                if (m == null || !m.HasProperty("_EmissionColor") || !m.HasProperty("_PrimaryColor")) continue;
+                if (m == null || !m.HasProperty("_EmissionColor")) continue;
+                // У посоха Тенерождённых другой материал: древко в нём не светится, и трогать его не надо.
+                if (!m.HasProperty("_PrimaryColor") && m.GetColor("_EmissionColor").maxColorComponent < 0.01f) continue;
                 if (r.sharedMaterials.Length > 1) ghost = true;
                 Color c = m.GetColor("_EmissionColor");
                 renderers.Add(r);
@@ -495,16 +541,17 @@ namespace StaffModCore
             {
                 lights.Add(l);
                 intensities.Add((float)LightIntensity.GetValue(l));
+                ranges.Add(LightRange == null ? 0f : (float)LightRange.GetValue(l));
             }
         }
 
-        public void Set(float k)
+        public void Set(float k, float lamp = 0f, float blink = 0f)
         {
             for (int i = 0; i < renderers.Count; i++)
             {
                 if (renderers[i] == null) continue;
                 renderers[i].GetPropertyBlock(block);
-                block.SetColor("_EmissionColor", colors[i] * k);
+                block.SetColor("_EmissionColor", colors[i] * (k + LampGlow * lamp) + (ghost ? GhostBlink * blink : Color.clear));
                 if (ghost)
                 {
                     // Его кристалл яркий сам по себе, поэтому приглушаем и цвет.
@@ -531,9 +578,15 @@ namespace StaffModCore
             for (int i = 0; i < lights.Count; i++)
             {
                 if (lights[i] == null) continue;
-                LightIntensity.SetValue(lights[i], intensities[i] * k);
+                LightIntensity.SetValue(lights[i], intensities[i] * (k + LampLight * lamp + (ghost ? 0.3f * blink : 0f)));
+                if (lamp != lampNow && ranges[i] > 2f) // маленький свет у самого кристалла не трогаем
+                {
+                    LightRange.SetValue(lights[i], Mathf.Lerp(ranges[i], LampRange, lamp));
+                    lights[i].GetComponent<MeshFilter>().sharedMesh = lights[i].GetMesh();
+                }
                 lights[i].UpdateShaderParams();
             }
+            lampNow = lamp;
         }
     }
 

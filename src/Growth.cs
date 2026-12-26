@@ -1,16 +1,21 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using HBS;
 using Necro;
 using Necro.Data.Stats;
+using Necro.Signaling;
 using UnityEngine;
 
 namespace StaffModCore
 {
-    // Улучшение у статуи поднимает не только защиту, но и запас сил.
+    // Улучшение у статуи поднимает не только здоровье (в игре это защита), но и запас сил.
+    // К четырём улучшениям игры добавлены ещё два: они дают только запас сил.
     public static class StaminaGrowth
     {
-        public const float PerLevel = 10f; // уровней у статуи четыре: 100 -> 140
+        public const float PerLevel = 10f; // за шесть улучшений 100 -> 160
+        const int ExtraLevels = 2;
+        const int ExtraPriceStep = 1500; // 3500 за четвёртое, затем 5000 и 6500
         const string Upgrade = "Restoration_Upgrade";
 
         // Усталость от заряженных ударов съедает запас, но 25 единиц игра оставляет всегда,
@@ -28,7 +33,68 @@ namespace StaffModCore
             mapper.SetValue(Stats.Exhaustion, new StatDef.ValueMapper(LimitExhaustion));
             if (upgrade.passiveMods == null) upgrade.passiveMods = new StatCollection();
             upgrade.passiveMods.SetValue(Stats.StaminaMax, PerLevel);
-            Debug.Log("[StaffMod] stamina growth +" + PerLevel);
+
+            basePrice = upgrade.baseValue;
+            gameCap = Actor.RestorationCap;
+            gameMultiplier = Actor.RestorationMultiplier;
+            Actor.RestorationCap = gameCap + ExtraLevels;
+            isReady = true;
+            Debug.Log("[StaffMod] stamina growth +" + PerLevel + ", upgrades " + Actor.RestorationCap);
+        }
+
+        static bool isReady;
+        static int basePrice, gameCap;
+        static float gameMultiplier;
+        static int pricedLevel = -1;
+
+        // Сколько здоровья уже снято с героя за добавочные улучшения. Предмет-улучшение
+        // создаётся заново вместе с характеристиками героя, поэтому счёт ведётся по нему.
+        static readonly Dictionary<Item, int> removed = new Dictionary<Item, int>();
+
+        // Вызывать в LateUpdate: покупка идёт в сопрограмме, и лишнее здоровье снимается в том же кадре.
+        public static void Update()
+        {
+            if (!isReady) return;
+            if (LazySingletonBehavior<ActorManager>.HasInstance)
+                foreach (Actor actor in LazySingletonBehavior<ActorManager>.Instance.Actors)
+                    if (actor != null && actor.IsPlayer) RemoveExtraHealth(actor);
+
+            if (!ThirdPersonCameraControl.HasInstance) return;
+            Actor hero = ThirdPersonCameraControl.Instance.CharacterActor;
+            Inventory inventory = ThirdPersonCameraControl.Instance.Inventory;
+            if (hero == null || inventory == null) return;
+            int level = Level(inventory.GetUpgrade(Upgrade));
+            if (level == pricedLevel) return;
+            pricedLevel = level;
+            Actor.RestorationMultiplier = Multiplier(level + 1);
+            RxRestorationPoint.OnCurrencyChange();
+        }
+
+        static int Level(Item upgrade) { return upgrade == null ? 0 : upgrade.intValue; }
+
+        static void RemoveExtraHealth(Actor actor)
+        {
+            Inventory inventory = Inventory.Get(actor.gameObject, true);
+            Item upgrade = inventory == null ? null : inventory.GetUpgrade(Upgrade);
+            if (upgrade == null) return;
+            int extra = Mathf.Max(0, upgrade.intValue - gameCap), done;
+            removed.TryGetValue(upgrade, out done);
+            if (extra == done) return;
+            removed[upgrade] = extra;
+            actor.AddMods(new[] { new StatModPair(Stats.DefendBonus, done - extra) });
+        }
+
+        public static int Price(int level)
+        {
+            int last = Mathf.CeilToInt(basePrice + gameMultiplier * (Mathf.Min(level, gameCap) - 1) * basePrice);
+            return last + Mathf.Max(0, level - gameCap) * ExtraPriceStep;
+        }
+
+        // Игра считает цену так: base + множитель * (уровень - 1) * base, с округлением вверх.
+        static float Multiplier(int level)
+        {
+            if (level <= gameCap) return gameMultiplier;
+            return (Price(level) - basePrice - 0.5f) / ((level - 1) * basePrice);
         }
 
         static float LimitExhaustion(StatCollection stats, StatDef def, float value)
