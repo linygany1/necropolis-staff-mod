@@ -75,7 +75,11 @@ namespace StaffModCore
                 SelfCheck();
                 try { StaminaGrowth.Apply(data); }
                 catch (Exception e) { Debug.LogError("[StaffMod] stamina growth: " + e); }
+                Crossbow.Say = Say;
+                try { Crossbow.Apply(data); }
+                catch (Exception e) { Debug.LogError("[StaffMod] crossbow: " + e); }
             }
+            UpdateCrossbow();
             UpdateSlam();
             CatchBeam();
             tint.Update();
@@ -85,7 +89,7 @@ namespace StaffModCore
             if (Input.GetKeyDown(TestKey)) DropStaffs();
         }
 
-        // Роняет все посохи со способностями под ноги герою.
+        // Роняет под ноги герою все посохи со способностями и арбалет.
         const KeyCode TestKey = KeyCode.F8;
 
         void DropStaffs()
@@ -97,7 +101,9 @@ namespace StaffModCore
             foreach (string id in Powers.Keys)
                 ItemDrop.DeferItemDrop(actor.Position, actor.transform.rotation,
                     data.Items.Get(id).CreateItem(), (ItemDrop.ItemDropType)3, false, true, null);
-            Say("Посохи под ногами");
+            ItemDrop.DeferItemDrop(actor.Position, actor.transform.rotation,
+                data.Items.Get("MagicCrossbow").CreateItem(), (ItemDrop.ItemDropType)3, false, true, null);
+            Say("Посохи и арбалет под ногами");
             Debug.Log("[StaffMod] test staffs dropped");
         }
 
@@ -190,8 +196,15 @@ namespace StaffModCore
         WeaponBody slamWeapon;
         Actor slamActor, slamTarget;
 
+        void UpdateCrossbow()
+        {
+            try { Crossbow.Update(); }
+            catch (Exception e) { Debug.LogError("[StaffMod] crossbow: " + e); }
+        }
+
         void LateUpdate()
         {
+            UpdateCrossbow();
             try { slam.Pose(); }
             catch (Exception e) { Debug.LogError("[StaffMod] gesture: " + e); }
             try { UpdateBeam(); }

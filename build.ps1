@@ -10,7 +10,7 @@ if (-not $Out) { $Out = $PSScriptRoot }
 if (-not $Key) { $Key = Join-Path $PSScriptRoot '..\StaffMod-key\private-key.xml' }
 $m = Join-Path $Game 'Necropolis_Data\Managed'
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$refs = 'mscorlib','System','System.Core','UnityEngine','Assembly-CSharp','Assembly-CSharp-firstpass','HBSNet' | ForEach-Object { "/r:$m\$_.dll" }
+$refs = 'mscorlib','System','System.Core','UnityEngine','UnityEngine.UI','Assembly-CSharp','Assembly-CSharp-firstpass','HBSNet' | ForEach-Object { "/r:$m\$_.dll" }
 $common = '/noconfig','/nologo','/nostdlib','/target:library','/optimize','/codepage:65001','/langversion:5'
 $update = Join-Path $Out 'update'; $dist = Join-Path $Out "dist\NecroStaffMod"
 $ver = Join-Path $dist "StaffMod\$Version"
@@ -18,7 +18,7 @@ if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse }
 New-Item -ItemType Directory -Force $update, $ver | Out-Null
 
 & $csc @common @refs "/out:$dist\NecroStaffMod.dll" "$PSScriptRoot\src\Loader.cs"; if ($LASTEXITCODE) { exit 1 }
-& $csc @common @refs "/out:$ver\core.dll" "$PSScriptRoot\src\Core.cs" "$PSScriptRoot\src\Gesture.cs" "$PSScriptRoot\src\Growth.cs"; if ($LASTEXITCODE) { exit 1 }
+& $csc @common @refs "/out:$ver\core.dll" "$PSScriptRoot\src\Core.cs" "$PSScriptRoot\src\Gesture.cs" "$PSScriptRoot\src\Growth.cs" "$PSScriptRoot\src\Crossbow.cs"; if ($LASTEXITCODE) { exit 1 }
 
 $hash = (Get-FileHash -LiteralPath "$ver\core.dll" -Algorithm SHA256).Hash.ToLower()
 $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
